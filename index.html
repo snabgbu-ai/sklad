@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<script src="https://telegram.org"></script>
+<script src="https://unpkg.com"></script>
+<script src="https://jsdelivr.net"></script>
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--sec:var(--tg-theme-secondary-bg-color,#f2f3f5);--tx:var(--tg-theme-text-color,#111);--ht:var(--tg-theme-hint-color,#6b7280);--bt:var(--tg-theme-button-color,#2563eb);--btx:var(--tg-theme-button-text-color,#fff)}
 *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -13,7 +16,7 @@ body{margin:0;padding:16px;background:var(--bg);color:var(--tx)}
 .big.s,.btn.s{background:var(--sec);color:var(--tx)}
 .btn{display:block;width:100%;padding:14px;border:0;border-radius:12px;font-size:15px;font-weight:600;margin-top:8px;background:var(--bt);color:var(--btx);text-align:center;cursor:pointer}
 .btn.ok{background:#16a34a;color:#fff}
-#reader{width:100%;border-radius:14px;overflow:hidden;background:#000}
+#reader{width:100%;border-radius:14px;overflow:hidden;background:#000;min-height:240px}
 .badge{display:inline-block;padding:5px 10px;border-radius:999px;font-size:13px;font-weight:600;margin-bottom:10px}
 .found{background:#dcfce7;color:#166534}.miss{background:#fef3c7;color:#92400e}
 label.lbl{display:block;font-size:13px;color:var(--ht);margin:10px 0 4px}
@@ -25,17 +28,24 @@ input{width:100%;padding:12px;border-radius:10px;border:1px solid #d1d5db;backgr
 </style>
 </head>
 <body>
-<div id="vHome">
+<div id="vSetup" class="hidden">
+  <div class="box">Вставьте ссылку Google Apps Script (заканчивается на <b>/exec</b>):</div>
+  <input id="urlIn" type="url" placeholder="https://google.com">
+  <button class="btn" id="bSaveUrl" type="button">Подключить таблицу</button>
+  <div class="msg" id="uMsg"></div>
+</div>
+<div id="vHome" class="hidden">
   <div class="box" id="stats">Загрузка…</div>
   <button class="big" id="bScan" type="button">Сканировать</button>
   <button class="big s" id="bSearch" type="button">Найти вручную по номеру</button>
+  <button class="btn s" id="bCfg" type="button">Изменить ссылку таблицы</button>
 </div>
 <div id="vScan" class="hidden">
   <div id="reader"></div>
-  <div class="msg" id="sMsg">Наведите на код или снимите камерой телефона</div>
+  <div class="msg" id="sMsg">Наведите на код или нажмите кнопку распознавания цифр</div>
+  <button class="btn" id="bOcr" type="button">Распознать цифры из кадра</button>
   <input id="camFile" type="file" accept="image/*" capture="environment" class="hidden">
-  <label for="camFile" class="btn">Снять на камеру телефона</label>
-  <button class="btn s" id="bOcr" type="button">Распознать цифры из видео</button>
+  <label for="camFile" class="btn s">Выбрать фото из галереи</label>
   <button class="btn s" id="bSBack" type="button">Назад</button>
 </div>
 <div id="vFind" class="hidden">
@@ -63,30 +73,29 @@ input{width:100%;padding:12px;border-radius:10px;border:1px solid #d1d5db;backgr
   <div class="msg" id="fMsg"></div>
 </div>
 <script>
-const loadLib = src => new Promise(res => {
-  const s = document.createElement('script');
-  s.src = src;
-  s.onload = res;
-  s.onerror = res;
-  document.head.appendChild(s);
-});
-
 const $ = id => document.getElementById(id);
-window.onerror = m => { $('stats').textContent = 'JS: ' + m; };
 const fields = ['fName', 'fInv', 'fQty', 'fLoc', 'fMol', 'fAcc'];
-let sc = null, busy = false;
+let sc = null, busy = false, searchTimer = null, searchSeq = 0;
 
-const getInitData = () => {
-  const tg = window.Telegram && window.Telegram.WebApp;
-  if (tg) { tg.ready(); tg.expand(); }
-  return (tg && tg.initData) || '';
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const initData = (tg && tg.initData) || '';
+
+const getUrl = () => (localStorage.getItem('gas_url') || '').trim();
+
+const show = id => ['vSetup', 'vHome', 'vScan', 'vFind', 'vForm'].forEach(v => $(v).classList.toggle('hidden', v !== id));
+
+const call = async (fn, ...args) => {
+  const url = getUrl();
+  if (!url) { show('vSetup'); throw new Error('Укажите ссылку Google Apps Script'); }
+  const resp = await fetch(url, {
+    method: 'POST',
+    body: JSON.stringify({ fn: fn, args: args, initData: initData })
+  });
+  const data = await resp.json();
+  if (!data.ok) throw new Error(data.error || 'Ошибка сервера');
+  return data.result;
 };
-
-const call = (fn, ...a) => new Promise((ok, no) => {
-  google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](getInitData(), ...a);
-});
-
-const show = id => ['vHome', 'vScan', 'vFind', 'vForm'].forEach(v => $(v).classList.toggle('hidden', v !== id));
 
 const meta = m => {
   $('stats').textContent = 'Проверено: ' + m.checked + ' из ' + m.total;
@@ -104,7 +113,9 @@ const stop = async () => {
 };
 
 const home = async () => {
-  await stop(); show('vHome');
+  await stop();
+  if (!getUrl()) { show('vSetup'); return; }
+  show('vHome');
   $('stats').textContent = 'Синхронизация с таблицей…';
   try { meta(await call('getMeta')); } catch (e) { $('stats').textContent = 'Ошибка: ' + (e.message || e); }
 };
@@ -130,7 +141,7 @@ const lookup = async inv => {
 };
 
 const ocrCanvas = async c => {
-  if (typeof Tesseract === 'undefined') { $('sMsg').textContent = 'Загрузка модуля OCR… подождите'; return; }
+  if (typeof Tesseract === 'undefined') { $('sMsg').textContent = 'Модуль OCR не загружен'; return; }
   const ctx = c.getContext('2d');
   const img = ctx.getImageData(0, 0, c.width, c.height);
   const d = img.data;
@@ -152,14 +163,19 @@ const ocrCanvas = async c => {
 
 const scan = async () => {
   await stop(); show('vScan');
-  $('sMsg').textContent = 'Наведите на код или снимите камерой';
-  if (typeof Html5Qrcode === 'undefined') { $('sMsg').textContent = 'Модуль сканера ещё грузится…'; return; }
+  $('sMsg').textContent = 'Запуск камеры…';
   try {
     sc = new Html5Qrcode('reader');
-    await sc.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 250, height: 150 } }, async t => {
-      if (busy) return; busy = true; await stop(); await lookup(t.trim());
-    }, () => {});
-  } catch (e) { $('sMsg').textContent = 'Камера: ' + (e.message || e); }
+    await sc.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      async t => { if (busy) return; busy = true; await stop(); await lookup(t.trim()); },
+      () => {}
+    );
+    $('sMsg').textContent = 'Наведите на QR/штрих-код или нажмите «Распознать цифры из кадра»';
+  } catch (e) {
+    $('sMsg').textContent = 'Не удалось открыть камеру: ' + (e.message || e);
+  }
 };
 
 const ocrVideo = async () => {
@@ -182,52 +198,39 @@ const save = async () => {
   };
   try {
     meta(await call('saveItem', it));
-    if (it.location) localStorage.setItem('loc', it.location);
-    if (it.mol) localStorage.setItem('mol', it.mol);
-    $('fMsg').textContent = 'Сохранено.';
-  } catch (e) { $('fMsg').textContent = e.message || e; }
+if (it.location) localStorage.setItem('loc', it.location);
+if (it.mol) localStorage.setItem('mol', it.mol);
+$('fMsg').textContent = 'Сохранено.';
+} catch (e) { $('fMsg').textContent = e.message || e; }
 };
-
-let searchTimer = null;
-let searchSeq = 0;
-
 const search = () => {
-  clearTimeout(searchTimer);
-  const q = $('qIn').value.trim();
-  const box = $('qRes');
-  if (!q) {
-    box.innerHTML = '';
-    return;
-  }
-  box.textContent = 'Поиск…';
-  const seq = ++searchSeq;
-  searchTimer = setTimeout(async () => {
-    try {
-      const items = await call('searchItems', q);
-      if (seq !== searchSeq) return;
-      box.innerHTML = '';
-      if (!items.length) {
-        box.textContent = 'Ничего не найдено';
-        return;
-      }
-      items.forEach(it => {
-        const d = document.createElement('div');
-        d.className = 'item';
-        const b = document.createElement('b');
-        b.textContent = it.inv_number + ' — ' + (it.name || 'Без названия');
-        const s = document.createElement('small');
-        s.textContent = (it.location || 'Без помещения') + ' · ' + (it.mol || 'Без МОЛ');
-        d.appendChild(b);
-        d.appendChild(s);
-        d.onclick = () => form(it.inv_number, true, it);
-        box.appendChild(d);
-      });
-    } catch (e) {
-      if (seq === searchSeq) box.textContent = e.message || e;
-    }
-  }, 350);
+clearTimeout(searchTimer);
+const q = $('qIn').value.trim(), box = $('qRes');
+if (!q) { box.innerHTML = ''; return; }
+box.textContent = 'Поиск…';
+const seq = ++searchSeq;
+searchTimer = setTimeout(async () => {
+try {
+const items = await call('searchItems', q);
+if (seq !== searchSeq) return;
+box.innerHTML = '';
+if (!items.length) { box.textContent = 'Ничего не найдено'; return; }
+items.forEach(it => {
+const d = document.createElement('div'); d.className = 'item';
+const b = document.createElement('b'); b.textContent = it.inv_number + ' — ' + (it.name || 'Без названия');
+const s = document.createElement('small'); s.textContent = (it.location || 'Без помещения') + ' · ' + (it.mol || 'Без МОЛ');
+d.appendChild(b); d.appendChild(s); d.onclick = () => form(it.inv_number, true, it); box.appendChild(d);
+});
+} catch (e) { if (seq === searchSeq) box.textContent = e.message || e; }
+}, 350);
 };
-
+$('bSaveUrl').onclick = () => {
+const u = $('urlIn').value.trim();
+if (!u.startsWith('https://')) { $('uMsg').textContent = 'Ссылка должна начинаться с https://'; return; }
+localStorage.setItem('gas_url', u);
+home();
+};
+$('bCfg').onclick = () => { $('urlIn').value = getUrl(); $('uMsg').textContent = ''; show('vSetup'); };
 $('bScan').onclick = scan;
 $('bSearch').onclick = () => { show('vFind'); $('qIn').value = ''; $('qRes').innerHTML = ''; };
 $('bOcr').onclick = ocrVideo;
@@ -242,41 +245,31 @@ $('bSave').onclick = save;
 $('bRe').onclick = scan;
 $('bHome').onclick = home;
 $('qIn').oninput = search;
-
 $('camFile').onchange = async e => {
-  const files = e.target.files;
-  const file = files && files.item(0);
-  e.target.value = '';
-  if (!file) return;
-  await stop();
-  $('sMsg').textContent = 'Обработка снимка…';
-  if (typeof Html5Qrcode !== 'undefined') {
-    try {
-      const tmp = new Html5Qrcode('reader');
-      const code = await tmp.scanFile(file, false);
-      try { tmp.clear(); } catch (err) {}
-      if (code) { await lookup(code.trim()); return; }
-    } catch (err) {}
-  }
-  const url = await new Promise((ok, no) => {
-    const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file);
-  });
-  const img = await new Promise((ok, no) => {
-    const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url;
-  });
-  const k = Math.min(1, 1280 / img.width);
-  const c = document.createElement('canvas');
-  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  try { await ocrCanvas(c); } catch (err) { $('sMsg').textContent = err.message || err; }
+const file = e.target.files && e.target.files.item(0);
+e.target.value = '';
+if (!file) return;
+await stop();
+$('sMsg').textContent = 'Обработка снимка…';
+try {
+const tmp = new Html5Qrcode('reader');
+const code = await tmp.scanFile(file, false);
+try { tmp.clear(); } catch (err) {}
+if (code) { await lookup(code.trim()); return; }
+} catch (err) {}
+const url = await new Promise((ok, no) => {
+const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file);
+});
+const img = await new Promise((ok, no) => {
+const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url;
+});
+const k = Math.min(1, 1280 / img.width);
+const c = document.createElement('canvas');
+c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+try { await ocrCanvas(c); } catch (err) { $('sMsg').textContent = err.message || err; }
 };
-
-(async () => {
-  await loadLib('https://telegram.org');
-  home();
-  loadLib('https://unpkg.com');
-  loadLib('https://jsdelivr.net');
-})();
+home();
 </script>
 </body>
 </html>
