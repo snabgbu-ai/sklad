@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--sec:var(--tg-theme-secondary-bg-color,#f2f3f5);--tx:var(--tg-theme-text-color,#111);--ht:var(--tg-theme-hint-color,#6b7280);--bt:var(--tg-theme-button-color,#2563eb);--btx:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{margin:0;padding:16px;background:var(--bg);color:var(--tx)}
+.hidden{display:none!important}
+.box{background:var(--sec);border-radius:14px;padding:12px 14px;margin-bottom:14px;font-size:14px;color:var(--ht);word-break:break-word}
+.big{width:100%;padding:20px 16px;margin-bottom:12px;border:0;border-radius:16px;background:var(--bt);color:var(--btx);font-size:17px;font-weight:600;cursor:pointer}
+.big.s,.btn.s{background:var(--sec);color:var(--tx)}
+.btn{display:block;width:100%;padding:14px;border:0;border-radius:12px;font-size:15px;font-weight:600;margin-top:8px;background:var(--bt);color:var(--btx);text-align:center;cursor:pointer}
+.btn.ok{background:#16a34a;color:#fff}
+#reader{width:100%;border-radius:14px;overflow:hidden;background:#000}
+.badge{display:inline-block;padding:5px 10px;border-radius:999px;font-size:13px;font-weight:600;margin-bottom:10px}
+.found{background:#dcfce7;color:#166534}.miss{background:#fef3c7;color:#92400e}
+label.lbl{display:block;font-size:13px;color:var(--ht);margin:10px 0 4px}
+input{width:100%;padding:12px;border-radius:10px;border:1px solid #d1d5db;background:var(--bg);color:var(--tx);font-size:16px}
+.row{display:flex;gap:8px}.row button{width:48px;border:0;border-radius:10px;background:var(--sec);color:var(--tx);font-size:20px;font-weight:700}
+.item{background:var(--sec);padding:12px;border-radius:12px;margin-top:8px;cursor:pointer}
+.item small{display:block;color:var(--ht);margin-top:2px}
+.msg{margin-top:10px;font-size:14px;color:var(--ht);text-align:center;word-break:break-word}
+</style>
+</head>
+<body>
+<div id="vHome">
+  <div class="box" id="stats">Загрузка…</div>
+  <button class="big" id="bScan" type="button">Сканировать</button>
+  <button class="big s" id="bSearch" type="button">Найти вручную по номеру</button>
+</div>
+<div id="vScan" class="hidden">
+  <div id="reader"></div>
+  <div class="msg" id="sMsg">Наведите на код или снимите камерой телефона</div>
+  <input id="camFile" type="file" accept="image/*" capture="environment" class="hidden">
+  <label for="camFile" class="btn">Снять на камеру телефона</label>
+  <button class="btn s" id="bOcr" type="button">Распознать цифры из видео</button>
+  <button class="btn s" id="bSBack" type="button">Назад</button>
+</div>
+<div id="vFind" class="hidden">
+  <input id="qIn" type="text" placeholder="Номер или название…">
+  <div id="qRes"></div>
+  <button class="btn s" id="bAdd" type="button">Добавить позицию вручную</button>
+  <button class="btn s" id="bFBack" type="button">Назад</button>
+</div>
+<div id="vForm" class="hidden">
+  <div id="badge" class="badge"></div>
+  <div id="qAct" class="hidden">
+    <button class="btn ok" id="bOk" type="button">Подтвердить без изменений</button>
+    <button class="btn s" id="bEdit" type="button">Изменить данные</button>
+  </div>
+  <label class="lbl">Наименование</label><input id="fName" type="text">
+  <label class="lbl">Инвентарный номер</label><input id="fInv" type="text">
+  <label class="lbl">Количество</label>
+  <div class="row"><button id="bMin" type="button">-</button><input id="fQty" type="number" step="any" value="1"><button id="bPls" type="button">+</button></div>
+  <label class="lbl">Место нахождения (помещение)</label><input id="fLoc" type="text" list="lLoc"><datalist id="lLoc"></datalist>
+  <label class="lbl">МОЛ</label><input id="fMol" type="text" list="lMol"><datalist id="lMol"></datalist>
+  <label class="lbl">Дата принятия к учёту</label><input id="fAcc" type="text" inputmode="numeric" placeholder="ДД.ММ.ГГГГ">
+  <button class="btn" id="bSave" type="button">Сохранить</button>
+  <button class="btn s" id="bRe" type="button">Сканировать ещё</button>
+  <button class="btn s" id="bHome" type="button">На главную</button>
+  <div class="msg" id="fMsg"></div>
+</div>
+<script>
+const loadLib = src => new Promise(res => {
+  const s = document.createElement('script');
+  s.src = src;
+  s.onload = res;
+  s.onerror = res;
+  document.head.appendChild(s);
+});
+
+const $ = id => document.getElementById(id);
+window.onerror = m => { $('stats').textContent = 'JS: ' + m; };
+const fields = ['fName', 'fInv', 'fQty', 'fLoc', 'fMol', 'fAcc'];
+let sc = null, busy = false;
+
+const getInitData = () => {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  return (tg && tg.initData) || '';
+};
+
+const call = (fn, ...a) => new Promise((ok, no) => {
+  google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](getInitData(), ...a);
+});
+
+const show = id => ['vHome', 'vScan', 'vFind', 'vForm'].forEach(v => $(v).classList.toggle('hidden', v !== id));
+
+const meta = m => {
+  $('stats').textContent = 'Проверено: ' + m.checked + ' из ' + m.total;
+  ['lLoc', 'lMol'].forEach((id, idx) => {
+    const el = $(id); el.innerHTML = '';
+    (idx === 0 ? m.locations : m.mols).forEach(v => {
+      const o = document.createElement('option'); o.value = v; el.appendChild(o);
+    });
+  });
+};
+
+const stop = async () => {
+  if (sc) { try { await sc.stop(); } catch (e) {} try { await sc.clear(); } catch (e) {} sc = null; }
+  busy = false;
+};
+
+const home = async () => {
+  await stop(); show('vHome');
+  $('stats').textContent = 'Синхронизация с таблицей…';
+  try { meta(await call('getMeta')); } catch (e) { $('stats').textContent = 'Ошибка: ' + (e.message || e); }
+};
+
+const form = (inv, found, it) => {
+  show('vForm'); $('fMsg').textContent = '';
+  $('badge').className = 'badge ' + (found ? 'found' : 'miss');
+  $('badge').textContent = found ? 'Найдено в базе' : 'Не найдено — внесите вручную';
+  $('qAct').classList.toggle('hidden', !found);
+  $('fInv').value = inv || '';
+  $('fName').value = it ? it.name : '';
+  $('fQty').value = it ? it.quantity : 1;
+  $('fLoc').value = it ? it.location : (localStorage.getItem('loc') || '');
+  $('fMol').value = it ? it.mol : (localStorage.getItem('mol') || '');
+  $('fAcc').value = it ? (it.accepted_date || '') : '';
+  fields.forEach(k => { $(k).disabled = found; });
+  $('bSave').classList.toggle('hidden', found);
+};
+
+const lookup = async inv => {
+  try { const r = await call('findItem', inv); form(r.found ? r.item.inv_number : inv, r.found, r.item); }
+  catch (e) { form(inv, false, null); $('fMsg').textContent = e.message || e; }
+};
+
+const ocrCanvas = async c => {
+  if (typeof Tesseract === 'undefined') { $('sMsg').textContent = 'Загрузка модуля OCR… подождите'; return; }
+  const ctx = c.getContext('2d');
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const bw = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) < 135 ? 0 : 255;
+    d[i] = d[i + 1] = d[i + 2] = bw;
+  }
+  ctx.putImageData(img, 0, 0);
+  $('sMsg').textContent = 'Распознавание цифр…';
+  const w = await Tesseract.createWorker('eng');
+  try {
+    await w.setParameters({ tessedit_char_whitelist: '0123456789-/_', tessedit_pageseg_mode: '7' });
+    const res = await w.recognize(c);
+    const n = (res.data.text || '').replace(/[^0-9\-/_]/g, '').trim();
+    if (!n) { form('', false, null); $('fMsg').textContent = 'Не распознано — введите вручную'; return; }
+    await lookup(n);
+  } finally { await w.terminate(); }
+};
+
+const scan = async () => {
+  await stop(); show('vScan');
+  $('sMsg').textContent = 'Наведите на код или снимите камерой';
+  if (typeof Html5Qrcode === 'undefined') { $('sMsg').textContent = 'Модуль сканера ещё грузится…'; return; }
+  try {
+    sc = new Html5Qrcode('reader');
+    await sc.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 250, height: 150 } }, async t => {
+      if (busy) return; busy = true; await stop(); await lookup(t.trim());
+    }, () => {});
+  } catch (e) { $('sMsg').textContent = 'Камера: ' + (e.message || e); }
+};
+
+const ocrVideo = async () => {
+  const v = document.querySelector('#reader video');
+  if (!v || !v.videoWidth) { $('sMsg').textContent = 'Камера не активна'; return; }
+  const c = document.createElement('canvas');
+  c.width = Math.floor(v.videoWidth * 0.75); c.height = Math.floor(v.videoHeight * 0.45);
+  c.getContext('2d').drawImage(v, Math.floor((v.videoWidth - c.width) / 2), Math.floor((v.videoHeight - c.height) / 2), c.width, c.height, 0, 0, c.width, c.height);
+  try { await stop(); await ocrCanvas(c); } catch (e) { $('sMsg').textContent = e.message || e; }
+};
+
+const save = async () => {
+  const it = {
+    inv_number: $('fInv').value.trim(),
+    name: $('fName').value.trim(),
+    quantity: parseFloat($('fQty').value) || 1,
+    location: $('fLoc').value.trim(),
+    mol: $('fMol').value.trim(),
+    accepted_date: $('fAcc').value.trim()
+  };
+  try {
+    meta(await call('saveItem', it));
+    if (it.location) localStorage.setItem('loc', it.location);
+    if (it.mol) localStorage.setItem('mol', it.mol);
+    $('fMsg').textContent = 'Сохранено.';
+  } catch (e) { $('fMsg').textContent = e.message || e; }
+};
+
+let searchTimer = null;
+let searchSeq = 0;
+
+const search = () => {
+  clearTimeout(searchTimer);
+  const q = $('qIn').value.trim();
+  const box = $('qRes');
+  if (!q) {
+    box.innerHTML = '';
+    return;
+  }
+  box.textContent = 'Поиск…';
+  const seq = ++searchSeq;
+  searchTimer = setTimeout(async () => {
+    try {
+      const items = await call('searchItems', q);
+      if (seq !== searchSeq) return;
+      box.innerHTML = '';
+      if (!items.length) {
+        box.textContent = 'Ничего не найдено';
+        return;
+      }
+      items.forEach(it => {
+        const d = document.createElement('div');
+        d.className = 'item';
+        const b = document.createElement('b');
+        b.textContent = it.inv_number + ' — ' + (it.name || 'Без названия');
+        const s = document.createElement('small');
+        s.textContent = (it.location || 'Без помещения') + ' · ' + (it.mol || 'Без МОЛ');
+        d.appendChild(b);
+        d.appendChild(s);
+        d.onclick = () => form(it.inv_number, true, it);
+        box.appendChild(d);
+      });
+    } catch (e) {
+      if (seq === searchSeq) box.textContent = e.message || e;
+    }
+  }, 350);
+};
+
+$('bScan').onclick = scan;
+$('bSearch').onclick = () => { show('vFind'); $('qIn').value = ''; $('qRes').innerHTML = ''; };
+$('bOcr').onclick = ocrVideo;
+$('bSBack').onclick = home;
+$('bAdd').onclick = () => form('', false, null);
+$('bFBack').onclick = home;
+$('bOk').onclick = save;
+$('bEdit').onclick = () => { fields.forEach(k => { $(k).disabled = false; }); $('qAct').classList.add('hidden'); $('bSave').classList.remove('hidden'); };
+$('bMin').onclick = () => { if (!$('fQty').disabled) $('fQty').value = Math.max(0, (parseFloat($('fQty').value) || 0) - 1); };
+$('bPls').onclick = () => { if (!$('fQty').disabled) $('fQty').value = (parseFloat($('fQty').value) || 0) + 1; };
+$('bSave').onclick = save;
+$('bRe').onclick = scan;
+$('bHome').onclick = home;
+$('qIn').oninput = search;
+
+$('camFile').onchange = async e => {
+  const files = e.target.files;
+  const file = files && files.item(0);
+  e.target.value = '';
+  if (!file) return;
+  await stop();
+  $('sMsg').textContent = 'Обработка снимка…';
+  if (typeof Html5Qrcode !== 'undefined') {
+    try {
+      const tmp = new Html5Qrcode('reader');
+      const code = await tmp.scanFile(file, false);
+      try { tmp.clear(); } catch (err) {}
+      if (code) { await lookup(code.trim()); return; }
+    } catch (err) {}
+  }
+  const url = await new Promise((ok, no) => {
+    const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file);
+  });
+  const img = await new Promise((ok, no) => {
+    const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url;
+  });
+  const k = Math.min(1, 1280 / img.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  try { await ocrCanvas(c); } catch (err) { $('sMsg').textContent = err.message || err; }
+};
+
+(async () => {
+  await loadLib('https://telegram.org');
+  home();
+  loadLib('https://unpkg.com');
+  loadLib('https://jsdelivr.net');
+})();
+</script>
+</body>
+</html>
